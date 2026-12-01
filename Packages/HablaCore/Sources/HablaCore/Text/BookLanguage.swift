@@ -38,8 +38,8 @@ public enum BookLanguage {
         return declaredCode ?? "en"
     }
 
-    /// The voice models. Kokoro narrates on the Mac; Paradee (distilled from Kokoro, fewer
-    /// voices) is the iPhone's backup.
+    /// The voice models. Kokoro narrates on the Mac (plus Libra's Nina, English only, on Apple
+    /// silicon); Paradee (distilled from Kokoro, fewer voices) is the iPhone's.
     public enum Narrator: Sendable { case kokoro, paradee }
 
     /// There is a voice for this language.
@@ -53,7 +53,7 @@ public enum BookLanguage {
         case ("es", .paradee): return ["em_alex"]
         case ("es", .kokoro): return ["ef_dora", "em_alex", "em_santa"]
         case (_, .paradee): return ["af_heart", "am_puck", "bf_isabella", "bm_fable"]
-        case (_, .kokoro): return ["af_heart", "af_bella", "af_nicole", "af_sarah", "am_michael", "am_fenrir", "am_puck",
+        case (_, .kokoro): return ["af_heart", "libra_nina", "af_bella", "af_nicole", "af_sarah", "am_michael", "am_fenrir", "am_puck",
                                    "bf_emma", "bf_isabella", "bm_george", "bm_fable"]
         }
     }

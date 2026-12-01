@@ -64,6 +64,10 @@ targets:
         buildPhase: resources
       - path: ../Tools/kokoro/kokoro_worker.py
         buildPhase: resources
+      - path: ../Tools/libra/install-libra.sh
+        buildPhase: resources
+      - path: ../Tools/libra/libra_worker.py
+        buildPhase: resources
     dependencies:
       - package: HablaUI
     info:

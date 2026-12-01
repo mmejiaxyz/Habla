@@ -72,11 +72,15 @@ public final class StudioStore: ObservableObject {
     }
     @Published public private(set) var voiceEngine: VoiceEngineState = .checking
     @Published public private(set) var voiceEngineLog: [String] = []
+    /// Nina (Libra TTS): installed the first time she's chosen, on Apple silicon only.
+    @Published public private(set) var nina: VoiceEngineState = .missing
+    @Published public private(set) var ninaLog: [String] = []
     @Published public private(set) var voices: [String] = StudioStore.defaultVoices
     /// The account's voice: the same on every device (Heart unless changed in Settings).
     @Published public var defaultVoice: String = UserDefaults.standard.string(forKey: "habla.voice") ?? "af_heart" {
         didSet {
             UserDefaults.standard.set(defaultVoice, forKey: "habla.voice")
+            if LibraEngine.speaks(defaultVoice) { installNinaIfNeeded(retry: true) }
             guard defaultVoice != oldValue, !applyingAccountVoice, let bridge else { return }
             let v = defaultVoice
             Task { await bridge.setVoice(v); kickBridge() }
@@ -112,6 +116,7 @@ public final class StudioStore: ObservableObject {
     public let progress: ProgressStore
     let server: LibraryServer
     private var engine: EnginePool?
+    private var ninaEngine: LibraEngine?
     private var renderTask: Task<Void, Never>?
     private var xteinkTask: Task<Void, Never>?
     private var xteinkKick = false
@@ -157,6 +162,7 @@ public final class StudioStore: ObservableObject {
         devices = registry.all
         reload()
         checkVoiceEngine()
+        checkNina()
     }
 
     // MARK: Account (Docs/cloud-bridge.md)
@@ -326,10 +332,9 @@ public final class StudioStore: ObservableObject {
         let b = AccountSync(config: config, deviceID: bridgeDeviceID, deviceName: server.serviceName, kind: .mac,
                             progress: progress, markers: markers, library: library, stateURL: accountStateURL)
         bridge = b
-        let model = Self.kokoroModel
         Task {
             await b.configure(readiness: { m, voice in
-                let left = m.chaptersToNarrate(voiceID: voice, model: model)
+                let left = m.chaptersToNarrate(voiceID: voice, model: StudioStore.model(forVoice: voice))
                 let leftIDs = Set(left.map(\.index))
                 return (m.chapters.filter { $0.audioStatus == .ready && !leftIDs.contains($0.index) }.count,
                         m.canNarrate ? left.reduce(0) { $0 + $1.sentenceCount } : 0)
@@ -502,6 +507,45 @@ public final class StudioStore: ObservableObject {
     func makeEngine() -> EnginePool {
         let cfg = KokoroEngine.Configuration(toolsDirectory: voiceDirectory)
         return EnginePool((0..<EnginePool.kokoroWorkers()).map { _ in KokoroEngine(configuration: cfg) })
+    }
+
+    /// The model a voice narrates with (stamped on its chapters): Kokoro, or Libra for Nina.
+    nonisolated static func model(forVoice voice: String) -> String {
+        LibraEngine.speaks(voice) ? LibraEngine.model : KokoroEngine.describe(modelFile: KokoroEngine.Configuration.fastModel)
+    }
+
+    /// The engine that speaks this voice, started on first use.
+    func narrator(for voice: String) -> TTSEngine {
+        if LibraEngine.speaks(voice) {
+            let e = ninaEngine ?? LibraEngine(configuration: .init(toolsDirectory: ninaDirectory))
+            ninaEngine = e
+            return e
+        }
+        let e = engine ?? makeEngine()
+        engine = e
+        return e
+    }
+
+    /// The engine for this voice is installed and works.
+    public func voiceReady(_ voice: String) -> Bool {
+        LibraEngine.speaks(voice) ? nina == .ready : voiceEngine == .ready
+    }
+
+    private func shutdownEngines() {
+        let engines: [TTSEngine] = [engine as TTSEngine?, ninaEngine as TTSEngine?].compactMap { $0 }
+        engine = nil; ninaEngine = nil
+        Task { for e in engines { await e.shutdown() } }
+    }
+
+    public var ninaDirectory: URL { support.appendingPathComponent("libra", isDirectory: true) }
+
+    /// Nina runs on the GPU with MLX: Apple silicon only.
+    public static var ninaSupported: Bool {
+        #if arch(arm64)
+        return true
+        #else
+        return false
+        #endif
     }
 
     public var voiceDirectory: URL { support.appendingPathComponent("kokoro", isDirectory: true) }
@@ -724,11 +768,14 @@ public final class StudioStore: ObservableObject {
     }
 
     /// Voices offered for a book (its language's voices).
-    public func voices(for m: BookManifest) -> [String] { BookLanguage.voices(for: m.language, narrator: .kokoro) }
+    public func voices(for m: BookManifest) -> [String] {
+        BookLanguage.voices(for: m.language, narrator: .kokoro).filter { Self.ninaSupported || !LibraEngine.speaks($0) }
+    }
 
     public func setVoice(_ v: String, for m: BookManifest) {
         UserDefaults.standard.set(v, forKey: "habla.voice.\(m.id)")
         objectWillChange.send()
+        if LibraEngine.speaks(v) { installNinaIfNeeded(retry: true) }
         guard m.voice != nil || queue.contains(m.id) else { return }   // never narrated: just remember it
         if render?.bookID == m.id {
             // Restart with the new voice (finished sentences of the old voice stay cached).
@@ -802,16 +849,18 @@ public final class StudioStore: ObservableObject {
 
     private func pump() {
         guard renderTask == nil, !paused, let id = queue.first else { return }
-        guard voiceEngine == .ready else { return }
         guard let m = allBooks.first(where: { $0.id == id }), !deleting.contains(id) else { queue.removeFirst(); pump(); return }
-        let engine = self.engine ?? makeEngine()
-        self.engine = engine
+        let voiceID = voice(for: m)
+        // Waits for its voice: Nina installs on first use (another Mac of the account may have chosen her).
+        if LibraEngine.speaks(voiceID), nina != .ready { installNinaIfNeeded(); return }
+        guard voiceReady(voiceID) else { return }
+        let engine = narrator(for: voiceID)
         let pipeline = RenderPipeline(engine: engine, cacheDirectory: support.appendingPathComponent("SentenceCache"))
         let bundle = BookBundle(url: BookBundle.url(for: id, in: library))
-        let voice = VoiceInfo(engine: "kokoro", voiceID: voice(for: m))
+        let voice = VoiceInfo(engine: engine.name, voiceID: voiceID)
         let redo = renarrating.contains(id)
         let gaps = retryingGaps.contains(id)
-        let model = redo ? Self.kokoroModel : nil
+        let model = redo ? Self.model(forVoice: voiceID) : nil
         let narratable = m.chapters.filter { $0.audioStatus != .skipped }
         let total = narratable.reduce(0) { $0 + $1.sentenceCount }
         let remaining = Set(m.chaptersToNarrate(voiceID: voice.voiceID, model: model, retryGaps: gaps).map(\.index))
@@ -878,7 +927,7 @@ public final class StudioStore: ObservableObject {
                     if !finished { self.paused = true; self.pauseReason = "stopped after an error. Choose Resume to try again"; return }
                 }
                 if finished, self.queue.first == id { self.queue.removeFirst() }
-                if self.queue.isEmpty { Task { await engine.shutdown() }; self.engine = nil }
+                if self.queue.isEmpty { self.shutdownEngines() }
                 if finished { self.kickXteink() }
                 self.pump()
             }
@@ -888,15 +937,14 @@ public final class StudioStore: ObservableObject {
     // MARK: Voice preview
 
     public func preview(_ voice: String) {
-        guard voiceEngine == .ready, previewing == nil else { return }
+        guard voiceReady(voice), previewing == nil else { return }
         previewing = voice
-        let engine = self.engine ?? makeEngine()
-        self.engine = engine
+        let engine = narrator(for: voice)
         Task {
             defer { Task { @MainActor in self.previewing = nil } }
             do {
                 let text = "It was a bright cold day in April, and the clocks were striking thirteen. She smiled, and turned the page."
-                let audio = try await engine.synthesize(text, voice: VoiceInfo(engine: "kokoro", voiceID: voice))
+                let audio = try await engine.synthesize(text, voice: VoiceInfo(engine: engine.name, voiceID: voice))
                 guard !audio.samples.isEmpty else { return }
                 let url = FileManager.default.temporaryDirectory.appendingPathComponent("habla-preview-\(voice).caf")
                 let fmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: audio.sampleRate, channels: 1, interleaved: false)!
@@ -917,12 +965,14 @@ public final class StudioStore: ObservableObject {
 
     /// After an app update, use the bundled worker script (the model stays).
     private func refreshWorker() {
-        guard let bundled = Bundle.main.url(forResource: "kokoro_worker", withExtension: "py"),
-              FileManager.default.fileExists(atPath: voiceDirectory.path) else { return }
-        let installed = voiceDirectory.appendingPathComponent("kokoro_worker.py")
-        if (try? Data(contentsOf: installed)) != (try? Data(contentsOf: bundled)) {
-            try? FileManager.default.removeItem(at: installed)
-            try? FileManager.default.copyItem(at: bundled, to: installed)
+        for (name, dir) in [("kokoro_worker", voiceDirectory), ("libra_worker", ninaDirectory)] {
+            guard let bundled = Bundle.main.url(forResource: name, withExtension: "py"),
+                  FileManager.default.fileExists(atPath: dir.path) else { continue }
+            let installed = dir.appendingPathComponent("\(name).py")
+            if (try? Data(contentsOf: installed)) != (try? Data(contentsOf: bundled)) {
+                try? FileManager.default.removeItem(at: installed)
+                try? FileManager.default.copyItem(at: bundled, to: installed)
+            }
         }
     }
 
@@ -976,7 +1026,7 @@ public final class StudioStore: ObservableObject {
 
     /// Has chapters narrated by another model (Paradee): offer "Re-narrate with Kokoro".
     public func canRenarrate(_ m: BookManifest) -> Bool {
-        m.canNarrate && !renarrating.contains(m.id) && m.narrated(byOtherThan: Self.kokoroModel)
+        m.canNarrate && !renarrating.contains(m.id) && m.narrated(byOtherThan: Self.model(forVoice: voice(for: m)))
     }
 
     /// Narrates the book again with Kokoro. Its old audio keeps playing until each chapter is replaced.
@@ -1001,11 +1051,20 @@ public final class StudioStore: ObservableObject {
     public func renarrateAll() { for m in renarratable { renarrate(m.id) } }
 
     public func installVoiceEngine(script: URL) {
-        voiceEngine = .installing("Starting…")
-        voiceEngineLog = []
+        runInstaller(script, into: voiceDirectory, state: \.voiceEngine, log: \.voiceEngineLog) {
+            self.engine = nil; self.checkVoiceEngine()
+        }
+    }
+
+    /// Runs an install script (Tools/kokoro/install.sh, Tools/libra/install-libra.sh): its
+    /// "STEP …" lines show as progress, the rest is kept for the failure message.
+    private func runInstaller(_ script: URL, into dir: URL, state: ReferenceWritableKeyPath<StudioStore, VoiceEngineState>,
+                              log: ReferenceWritableKeyPath<StudioStore, [String]>, done: @escaping @MainActor () -> Void) {
+        self[keyPath: state] = .installing("Starting…")
+        self[keyPath: log] = []
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/zsh")
-        p.arguments = [script.path, voiceDirectory.path]
+        p.arguments = [script.path, dir.path]
         let pipe = Pipe()
         p.standardOutput = pipe
         p.standardError = pipe
@@ -1013,8 +1072,8 @@ public final class StudioStore: ObservableObject {
             let lines = String(decoding: h.availableData, as: UTF8.self).components(separatedBy: "\n").filter { !$0.isEmpty }
             guard !lines.isEmpty else { return }
             Task { @MainActor in
-                self.voiceEngineLog = Array((self.voiceEngineLog + lines).suffix(40))
-                if let step = lines.last(where: { $0.hasPrefix("STEP ") }) { self.voiceEngine = .installing(String(step.dropFirst(5))) }
+                self[keyPath: log] = Array((self[keyPath: log] + lines).suffix(40))
+                if let step = lines.last(where: { $0.hasPrefix("STEP ") }) { self[keyPath: state] = .installing(String(step.dropFirst(5))) }
             }
         }
         p.terminationHandler = { proc in
@@ -1022,15 +1081,66 @@ public final class StudioStore: ObservableObject {
                 pipe.fileHandleForReading.readabilityHandler = nil
                 let rest = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
                     .components(separatedBy: "\n").filter { !$0.isEmpty }
-                self.voiceEngineLog = Array((self.voiceEngineLog + rest).suffix(40))
-                if proc.terminationStatus == 0 { self.voiceEngine = .checking; self.engine = nil; self.checkVoiceEngine() }
+                self[keyPath: log] = Array((self[keyPath: log] + rest).suffix(40))
+                if proc.terminationStatus == 0 { self[keyPath: state] = .checking; done() }
                 else {
-                    let last = self.voiceEngineLog.last { !$0.hasPrefix("STEP ") && !$0.contains("HF_TOKEN") } ?? ""
-                    self.voiceEngine = .failed("Install failed. \(last.isEmpty ? "Check your internet connection and try again." : last)")
+                    let last = self[keyPath: log].last { !$0.hasPrefix("STEP ") && !$0.contains("HF_TOKEN") } ?? ""
+                    self[keyPath: state] = .failed("Install failed. \(last.isEmpty ? "Check your internet connection and try again." : last)")
                 }
             }
         }
-        do { try p.run() } catch { voiceEngine = .failed(error.localizedDescription) }
+        do { try p.run() } catch { self[keyPath: state] = .failed(error.localizedDescription) }
+    }
+
+    // MARK: Nina (Libra TTS)
+
+    /// Installs Nina's voice (about 1 GB, once) unless it's there or on its way. After a failure
+    /// only the user's own choice (`retry`) tries again, so a broken download never loops.
+    public func installNinaIfNeeded(retry: Bool = false) {
+        guard Self.ninaSupported else { return }
+        switch nina {
+        case .ready, .installing, .checking: return
+        case .missing: installNina()
+        case .failed: if retry { installNina() }
+        }
+    }
+
+    public func installNina() {
+        guard Self.ninaSupported, let script = Bundle.main.url(forResource: "install-libra", withExtension: "sh") else {
+            nina = .failed("Nina's installer is missing from this copy of Habla.")
+            return
+        }
+        runInstaller(script, into: ninaDirectory, state: \.nina, log: \.ninaLog) {
+            self.ninaEngine = nil; self.checkNina()
+        }
+    }
+
+    /// Ready only if the files exist AND Libra loads offline from this Mac.
+    public func checkNina() {
+        let cfg = LibraEngine.Configuration(toolsDirectory: ninaDirectory)
+        guard Self.ninaSupported, cfg.requiredFiles.allSatisfy({ FileManager.default.fileExists(atPath: $0.path) }) else {
+            if case .installing = nina { return }
+            nina = .missing
+            // A book (or the account) wants Nina: get her.
+            if LibraEngine.speaks(defaultVoice) || queue.contains(where: { id in allBooks.first { $0.id == id }.map { LibraEngine.speaks(voice(for: $0)) } ?? false }) {
+                installNinaIfNeeded()
+            }
+            return
+        }
+        nina = .checking
+        Task.detached {
+            let p = Process()
+            p.executableURL = cfg.python
+            p.arguments = ["-I", "-c", "import sys; from libra_tts import LibraTTS; LibraTTS(model=sys.argv[1], backend='mlx')", cfg.model.path]
+            p.environment = ["HOME": NSHomeDirectory(), "PATH": "/usr/bin:/bin", "HF_HUB_OFFLINE": "1"]
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
+            let ok = (try? p.run()) != nil && { p.waitUntilExit(); return p.terminationStatus == 0 }()
+            await MainActor.run {
+                self.nina = ok ? .ready : .failed("Nina's voice is installed but doesn't start. Install it again.")
+                if ok { self.pump() }
+            }
+        }
     }
 
     // MARK: Xteink

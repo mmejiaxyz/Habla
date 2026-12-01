@@ -416,7 +416,9 @@ public struct StudioWindowView: View {
         let on = store.voice(for: m) == v
         return VStack(spacing: 0) {
             HStack(spacing: 12) {
-                Button { if !on { store.setVoice(v, for: m) } } label: {
+                Button {
+                    if !on { store.setVoice(v, for: m) } else if LibraEngine.speaks(v) { store.installNinaIfNeeded(retry: true) }
+                } label: {
                     HStack(spacing: 12) {
                         Circle().strokeBorder(on ? Theme.accentText : Theme.text.opacity(0.25), lineWidth: on ? 5 : 1).frame(width: 16, height: 16)
                         VStack(alignment: .leading, spacing: 2) {
@@ -433,8 +435,8 @@ public struct StudioWindowView: View {
                 .accessibilityLabel("\(voiceName(v)), \(voiceNote(v))")
                 .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
                 TextLinkButton(store.previewing == v ? "Playing…" : "▶ Preview", size: 12) { store.preview(v) }
-                    .disabled(store.voiceEngine != .ready || store.previewing != nil)
-                    .help(store.voiceEngine == .ready ? "Hear this voice" : "Install the voice engine first")
+                    .disabled(!store.voiceReady(v) || store.previewing != nil)
+                    .help(store.voiceReady(v) ? "Hear this voice" : LibraEngine.speaks(v) ? "Choose Nina to install her voice first" : "Install the voice engine first")
                     .accessibilityLabel(store.previewing == v ? "Playing \(voiceName(v))" : "Preview \(voiceName(v))")
             }
             Hairline()
@@ -443,6 +445,17 @@ public struct StudioWindowView: View {
 
     func voiceName(_ v: String) -> String { Imprint.voiceName(v) }
     func voiceNote(_ v: String) -> String {
+        if LibraEngine.speaks(v) {
+            let state: String
+            switch store.nina {
+            case .ready: state = "Libra"
+            case .missing: state = "about 1 GB, downloaded when chosen"
+            case .checking: state = "getting ready…"
+            case .installing(let step): state = "installing · \(step)"
+            case .failed: state = "couldn’t install · click to try again"
+            }
+            return "American · female · \(state)"
+        }
         let accent = v.hasPrefix("e") ? "Spanish" : v.hasPrefix("b") ? "British" : "American"
         let gender = v.dropFirst().first == "m" ? "male" : "female"
         return "\(accent) · \(gender)\(v == "af_heart" ? " · recommended" : "")"

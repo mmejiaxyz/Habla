@@ -7,6 +7,7 @@ public actor EnginePool: TTSEngine {
     public nonisolated let name: String
     public nonisolated let cacheVersion: String
     public nonisolated let size: Int
+    public nonisolated var parallelism: Int { size }
     public nonisolated let modelDescription: String
     private let engines: [TTSEngine]
     private var free: [Int]

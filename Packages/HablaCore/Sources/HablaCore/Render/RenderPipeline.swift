@@ -44,7 +44,7 @@ public final class RenderPipeline: @unchecked Sendable {
     }
 
     /// Sentences voiced ahead of the one being written: enough to keep every engine busy.
-    var lookahead: Int { max(1, (engine as? EnginePool)?.size ?? 1) + 1 }
+    var lookahead: Int { max(1, engine.parallelism) + 1 }
 
     /// Renders pending chapters (all narratable ones if the voice changed).
     /// The manifest is committed after every chapter so a partially rendered

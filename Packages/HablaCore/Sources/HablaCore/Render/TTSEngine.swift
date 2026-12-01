@@ -20,11 +20,14 @@ public protocol TTSEngine: Sendable {
     func shutdown() async
     /// Human-readable model name for the imprint, e.g. "Paradee 1.3".
     var modelDescription: String { get }
+    /// Sentences worth asking for at once (an engine pool's size, a batching engine's batch).
+    var parallelism: Int { get }
 }
 
 public extension TTSEngine {
     func shutdown() async {}
     var modelDescription: String { name }
+    var parallelism: Int { 1 }
 }
 
 public enum TTSError: Error, CustomStringConvertible {
