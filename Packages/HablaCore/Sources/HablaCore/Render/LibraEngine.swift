@@ -7,12 +7,16 @@ import Foundation
 /// A sentence's take varies a little with its batch (GPU arithmetic); the cache keeps the take it got.
 public actor LibraEngine: TTSEngine {
     public nonisolated let name = "libra"
-    public nonisolated let cacheVersion = "libra-0.1.1-a29b9e6"
+    public nonisolated let cacheVersion = "libra-0.1.1-a29b9e6-documentary-fast"
     public nonisolated let modelDescription = LibraEngine.model
     public nonisolated let parallelism = 16
 
     /// Stamped on every chapter Nina narrates (keep in step with Tools/libra/install-libra.sh).
-    public static let model = "Libra TTS 0.1.1"
+    /// Includes the delivery: chapters read another way get "Re-narrate with Nina".
+    public static let model = "Libra TTS 0.1.1 · documentary, quickly"
+    /// How Nina reads: Libra's "documentary" style at its fast pace, close to Kokoro Heart's
+    /// pace (the user's pick, 2026-12-01; plain Nina is 25% slower than Heart).
+    static let style = "documentary", pace = "fast"
     /// Habla's voice ids for Libra voices: "libra_nina" → Libra's "nina".
     public static let voicePrefix = "libra_"
     public static func speaks(_ voiceID: String) -> Bool { voiceID.hasPrefix(voicePrefix) }
@@ -99,7 +103,7 @@ public actor LibraEngine: TTSEngine {
         let outs = batch.map { _ in scratch.appendingPathComponent("\(UUID().uuidString).f32") }
         defer { for u in outs { try? FileManager.default.removeItem(at: u) } }
         let items: [[String: Any]] = zip(batch, outs).map { p, out in
-            ["text": p.text, "voice": p.voice, "lang": "en", "out": out.path]
+            ["text": p.text, "voice": p.voice, "lang": "en", "style": Self.style, "pace": Self.pace, "out": out.path]
         }
         var line = try JSONSerialization.data(withJSONObject: ["batch": items])
         line.append(0x0A)

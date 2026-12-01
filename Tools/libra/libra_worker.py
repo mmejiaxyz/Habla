@@ -2,15 +2,15 @@
 
 Protocol (JSON lines):
   stdout on start: {"ready": true, "voices": [...]}
-  stdin request:   {"batch": [{"text": str, "voice": str, "lang": str, "out": path}, ...]}
+  stdin request:   {"batch": [{"text": str, "voice": str, "lang": str, "style": str?, "pace": str?, "out": path}, ...]}
   stdout reply:    {"ok": true, "sample_rate": int, "results": [{"ok": true, "samples": int} | {"ok": false, "error": str}]}
                    (raw float32 mono written to each `out`)
                    {"ok": false, "error": str}
 Sentences are voiced together in one batch on the GPU (several times faster than one by one),
-each planned the way LibraTTS.synthesize(text, voice, lang) plans it (seed 0). Batching changes the
+each planned the way LibraTTS.synthesize(text, voice, lang, style, pace) plans it (seed 0). Batching changes the
 GPU arithmetic a little, so a sentence's take depends on its batch; Habla caches the take it got.
 """
-import argparse, json, sys
+import argparse, json, sys, traceback
 
 proto = sys.stdout
 sys.stdout = sys.stderr  # keep library logging off the protocol channel
@@ -38,10 +38,12 @@ def main():
     def plan(req):
         """The utterances of one sentence, as LibraTTS.synthesize makes them (seed 0)."""
         lang, voice = req.get("lang", "en"), req.get("voice") or cfg.default_voice
+        instruction = cfg.style_text(req.get("style"), req.get("pace"))   # e.g. "measured documentary narration, quickly"
+        style_ids = tts.tok.encode_style(instruction) if instruction else None
         utts = tts.front.utterances(req["text"], lang)
         out = []
         for i, u in enumerate(utts):
-            prompt = build_prompt(cfg, tts.front.encode(u, lang), voice, lang, None)
+            prompt = build_prompt(cfg, tts.front.encode(u, lang), voice, lang, style_ids)
             est = len(u) / cfg.language(lang)["chars_per_second"] * cfg.frame_rate
             out.append((prompt, (7919 * i) & 0x7FFFFFFF, min(cfg.max_frames, int(est * 2.5) + 75), est))
         return out
@@ -75,15 +77,18 @@ def main():
             try:
                 results = voice_batch(reqs)
             except Exception:
+                traceback.print_exc()
                 # One bad sentence must not sink the others: voice them one at a time.
                 results = []
                 for r in reqs:
                     try:
                         results += voice_batch([r])
                     except Exception as e:
+                        traceback.print_exc()   # stderr → worker.log, for diagnosis
                         results.append({"ok": False, "error": f"{type(e).__name__}: {e}"})
             send({"ok": True, "sample_rate": int(sr), "results": results})
         except Exception as e:  # report and keep serving
+            traceback.print_exc()
             send({"ok": False, "error": f"{type(e).__name__}: {e}"})
 
 
