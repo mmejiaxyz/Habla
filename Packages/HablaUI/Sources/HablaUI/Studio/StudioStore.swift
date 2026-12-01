@@ -411,6 +411,7 @@ public final class StudioStore: ObservableObject {
             }
             bridgeSynced = Date()
             bridgeUsage = try? await bridge.client.usage()
+            refreshPictures()
         } catch {
             cloudPausedUntil = await bridge.pausedUntil           // a cap reached: say so in Activity
             if !accountDecides { resumeUnfinished() }               // offline a while: narrate here
@@ -848,13 +849,20 @@ public final class StudioStore: ObservableObject {
     }
 
     /// Books built before pictures were kept get them from their original EPUB, once, one at a
-    /// time in the background (audio and positions stay: see BookImporter.refreshText).
+    /// time in the background (audio and positions stay: see BookImporter.refreshText). Runs at
+    /// launch and after every account round, so a book that couldn't be done yet is done later.
+    /// A book being narrated is done too: only identical sentences are rewritten, and the manifest
+    /// is read again just before it's saved.
+    private var refreshingPictures = false
     private func refreshPictures() {
         let candidates = allBooks.filter { ($0.textVersion ?? 1) < BookManifest.currentTextVersion }.map(\.id)
+        guard !candidates.isEmpty, !refreshingPictures else { return }
+        refreshingPictures = true
         let lib = library
         Task.detached(priority: .utility) { [weak self] in
+            defer { Task { @MainActor in self?.refreshingPictures = false } }
             for id in candidates {
-                let busy = await MainActor.run { self?.render?.bookID == id || self?.deleting.contains(id) == true }
+                let busy = await MainActor.run { self?.deleting.contains(id) == true }
                 let epub = BookImporter.originalURL(for: id, in: lib)
                 guard !busy, FileManager.default.fileExists(atPath: epub.path) else { continue }
                 guard (try? BookImporter().refreshText(BookBundle(url: BookBundle.url(for: id, in: lib)), epub: epub)) == true else { continue }
