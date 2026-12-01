@@ -22,6 +22,9 @@ public struct NarratorStatus: Codable, Equatable, Sendable {
 public struct AccountSettings: Codable, Equatable, Sendable {
     public var voice: String = "af_heart"
     public var voiceAt: Date = Date(timeIntervalSince1970: 0)
+    /// Voices chosen for single books (book id → voice), travelling with `voice` (same time stamp).
+    /// Optional so state saved before it existed still loads.
+    public var bookVoices: [String: String]?
     public var name: String?
     public var nameAt: Date?
     public init() {}
@@ -215,6 +218,16 @@ public actor AccountSync {
         saved.settings.voice = voice; saved.settings.voiceAt = Date(); save()
     }
 
+    /// A voice chosen for one book: every Mac narrates that book with it.
+    public func setBookVoice(_ voice: String, for id: String) {
+        guard saved.settings.bookVoices?[id] != voice else { return }
+        saved.settings.bookVoices = (saved.settings.bookVoices ?? [:]).merging([id: voice]) { $1 }
+        saved.settings.voiceAt = Date(); save()
+    }
+
+    /// The voice a book is narrated with in this account: its own, else the account's.
+    public func voice(for id: String) -> String { saved.settings.bookVoices?[id] ?? saved.settings.voice }
+
     public func setName(_ name: String) {
         let n = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(60))
         guard !n.isEmpty, n != saved.settings.name else { return }
@@ -349,11 +362,10 @@ public actor AccountSync {
 
     func buildReport(uploaded: [Uploaded]) throws -> Report {
         let local = localBooks()
-        let voice = saved.settings.voice
         var books: [Holding] = [], added: [Added] = []
         for m in local {
             let key = bookKey(m.id)
-            let (ready, left) = readiness(m, voice)
+            let (ready, left) = readiness(m, voice(for: m.id))
             books.append(Holding(key: key, epub: hasOriginal(m.id), ready: ready, left: left))
             if !saved.known.contains(key), saved.deletions[m.id] == nil {
                 let meta = try seal(BookMeta(id: m.id, title: m.title, author: m.author, language: m.language), "meta/\(key)", pad: 256)
@@ -371,7 +383,11 @@ public actor AccountSync {
         sending = (hash, saved.settings.voiceAt, saved.settings.nameAt)
         var settings: [String: Setting] = [:]
         if saved.sentVoiceAt != saved.settings.voiceAt, saved.settings.voiceAt.timeIntervalSince1970 > 0 {
-            settings["voice"] = Setting(data: try seal(["voice": saved.settings.voice], "settings/voice", pad: 256), at: Self.ms(saved.settings.voiceAt))
+            // Book voices ride along as a JSON string, so builds that read ["voice": String] still work.
+            var sealed = ["voice": saved.settings.voice]
+            if let books = saved.settings.bookVoices, !books.isEmpty,
+               let json = String(data: try JSONEncoder().encode(books), encoding: .utf8) { sealed["books"] = json }
+            settings["voice"] = Setting(data: try seal(sealed, "settings/voice", pad: 1024), at: Self.ms(saved.settings.voiceAt))
         }
         if let n = saved.settings.name, let at = saved.settings.nameAt, saved.sentNameAt != at {
             settings["name"] = Setting(data: try seal(["name": n], "settings/name", pad: 256), at: Self.ms(at))
@@ -450,6 +466,7 @@ public actor AccountSync {
         if let v = view.settings["voice"], let d = try? open([String: String].self, v.data, "settings/voice"),
            let voice = d["voice"], Self.date(v.at) > saved.settings.voiceAt {
             saved.settings.voice = voice; saved.settings.voiceAt = Self.date(v.at); saved.sentVoiceAt = saved.settings.voiceAt
+            saved.settings.bookVoices = d["books"].flatMap { try? JSONDecoder().decode([String: String].self, from: Data($0.utf8)) }
         }
         if let v = view.settings["name"], let d = try? open([String: String].self, v.data, "settings/name"),
            let name = d["name"], Self.date(v.at) > (saved.settings.nameAt ?? .distantPast) {
@@ -494,7 +511,7 @@ public actor AccountSync {
             if let n = b.narrator, n != serverID { saved.narratingOn[id] = names[n] ?? "another device" }
             if view.tasks.narrate.contains(b.key) { result.narrate.append(id) }
             guard !saved.declined.contains(id), let meta else { continue }
-            let mine = local[b.key].map { readiness($0, saved.settings.voice).ready } ?? -1
+            let mine = local[b.key].map { readiness($0, voice(for: $0.id)).ready } ?? -1
             if local[b.key] == nil || (b.audio?.ready ?? 0) > mine {
                 offers.append(OfferedBook(id: id, title: meta.title, author: meta.author, epubReady: b.epub != nil,
                                           audioChapters: b.audio?.ready ?? 0))
@@ -562,7 +579,7 @@ public actor AccountSync {
             // The audio, onto the text built here.
             guard let a = b.audio, !busy.contains(id), !skipAudio.contains(id),
                   let m = try? BookBundle(url: bundleURL).manifest(),
-                  (a.ready ?? 0) > readiness(m, saved.settings.voice).ready,
+                  (a.ready ?? 0) > readiness(m, voice(for: m.id)).ready,
                   let pack = try? open(AudioPack.self, a.pack, "audiopack/\(b.key)") else { continue }
             do {
                 if try await installAudio(pack, into: BookBundle(url: bundleURL), title: meta.title) {
@@ -580,7 +597,7 @@ public actor AccountSync {
     /// Installs the chapters this copy lacks whose text matches the sender's exactly.
     func installAudio(_ pack: AudioPack, into bundle: BookBundle, title: String) async throws -> Bool {
         var m = try bundle.manifest()
-        let voice = saved.settings.voice
+        let voice = voice(for: m.id)
         let wanted = pack.chapters.filter { c in
             guard let local = m.chapters.first(where: { $0.index == c.index }),
                   (try? Self.textPrint(bundle, local)) == c.text else { return false }

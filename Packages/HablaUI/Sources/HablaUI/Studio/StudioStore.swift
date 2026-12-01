@@ -384,6 +384,15 @@ public final class StudioStore: ObservableObject {
             let r = try await bridge.sync()
             let s = await bridge.settings
             if s.voiceAt.timeIntervalSince1970 > 0, s.voice != defaultVoice { applyingAccountVoice = true; defaultVoice = s.voice; applyingAccountVoice = false }
+            // Voices chosen for single books on another Mac.
+            for (id, v) in s.bookVoices ?? [:] where UserDefaults.standard.string(forKey: "habla.voice.\(id)") != v {
+                if let m = allBooks.first(where: { $0.id == id }) { setVoice(v, for: m, fromAccount: true) }
+            }
+            // Chosen here before book voices travelled: tell the account once.
+            let shared = s.bookVoices ?? [:]
+            for m in allBooks where shared[m.id] == nil {
+                if let v = UserDefaults.standard.string(forKey: "habla.voice.\(m.id)") { await bridge.setBookVoice(v, for: m.id) }
+            }
             if let name = s.name, name != accountName { accountName = name; UserDefaults.standard.set(name, forKey: "habla.accountName") }
             else if s.name == nil, let name = accountName { await bridge.setName(name) }
             accountDevices = await bridge.devices()
@@ -772,10 +781,13 @@ public final class StudioStore: ObservableObject {
         BookLanguage.voices(for: m.language, narrator: .kokoro).filter { Self.ninaSupported || !LibraEngine.speaks($0) }
     }
 
-    public func setVoice(_ v: String, for m: BookManifest) {
+    /// `fromAccount`: chosen on another Mac of the account (not sent back to it).
+    public func setVoice(_ v: String, for m: BookManifest, fromAccount: Bool = false) {
         UserDefaults.standard.set(v, forKey: "habla.voice.\(m.id)")
         objectWillChange.send()
-        if LibraEngine.speaks(v) { installNinaIfNeeded(retry: true) }
+        if LibraEngine.speaks(v) { installNinaIfNeeded(retry: !fromAccount) }
+        // Every Mac of the account narrates the book with this voice (the account picks which one).
+        if !fromAccount, let bridge { let id = m.id; Task { await bridge.setBookVoice(v, for: id); kickBridge() } }
         guard m.voice != nil || queue.contains(m.id) else { return }   // never narrated: just remember it
         if render?.bookID == m.id {
             // Restart with the new voice (finished sentences of the old voice stay cached).
