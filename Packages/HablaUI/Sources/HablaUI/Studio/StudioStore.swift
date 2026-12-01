@@ -594,6 +594,7 @@ public final class StudioStore: ObservableObject {
         startLibraryWatcher()
         resumeUnfinished()
         upgradeAudioFormat()
+        refreshPictures()
         startBridge()
     }
 
@@ -842,6 +843,22 @@ public final class StudioStore: ObservableObject {
                 let bundle = BookBundle(url: BookBundle.url(for: id, in: lib))
                 guard (try? AudioUpgrade.upgrade(bundle)) == true else { continue }
                 await MainActor.run { self?.reload(); self?.kickBridge(after: 5) }
+            }
+        }
+    }
+
+    /// Books built before pictures were kept get them from their original EPUB, once, one at a
+    /// time in the background (audio and positions stay: see BookImporter.refreshText).
+    private func refreshPictures() {
+        let candidates = allBooks.filter { ($0.textVersion ?? 1) < BookManifest.currentTextVersion }.map(\.id)
+        let lib = library
+        Task.detached(priority: .utility) { [weak self] in
+            for id in candidates {
+                let busy = await MainActor.run { self?.render?.bookID == id || self?.deleting.contains(id) == true }
+                let epub = BookImporter.originalURL(for: id, in: lib)
+                guard !busy, FileManager.default.fileExists(atPath: epub.path) else { continue }
+                guard (try? BookImporter().refreshText(BookBundle(url: BookBundle.url(for: id, in: lib)), epub: epub)) == true else { continue }
+                await MainActor.run { self?.reload() }
             }
         }
     }

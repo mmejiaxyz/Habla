@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 /// EPUB → processed `.habla` bundle (text, cover, accent, manifest). No audio yet;
 /// chapters start as `pending` and the `RenderPipeline` fills them in.
@@ -92,13 +93,39 @@ public struct BookImporter {
         }
         var drafts: [Draft] = []
         var untitledCount = 0
+        // Pictures go into the bundle once each (images/<hash>.<ext>), shown where the book puts them.
+        var saved: [String: String?] = [:]
+        func savePicture(_ src: String, from href: String) -> String? {
+            let path = EPUBPackage.resolve(src, base: (href as NSString).deletingLastPathComponent)
+            if let known = saved[path] { return known }
+            var file: String?
+            if let data = try? package.archive.read(path), let pic = ImageTools.bookPicture(data) {
+                let hash = SHA256.hash(data: pic.data).prefix(8).map { String(format: "%02x", $0) }.joined()
+                let name = "images/\(hash).\(pic.ext)"
+                let url = bundle.fileURL(name)
+                try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                if fm.fileExists(atPath: url.path) || (try? pic.data.write(to: url)) != nil { file = name }
+            }
+            saved[path] = file
+            return file
+        }
+        // A page that is only pictures (a map, a plate) belongs with the chapter around it, so
+        // chapters stay the same as before pictures were kept.
+        var loosePictures: [TextBlock] = []
         let tocIsUsable = Set(package.toc.map(\.href)).count >= 2
         for spineItem in package.spine {
             let item = spineItem.item
             guard item.mediaType.contains("html") || item.href.hasSuffix("html") || item.href.hasSuffix(".htm"),
                   let data = try? package.archive.read(item.href) else { continue }
-            let result = ContentExtractor(spineIndex: spineItem.index, href: item.href).extract(data)
-            guard result.blocks.contains(where: { $0.kind != .sceneBreak }) else { continue }
+            var extractor = ContentExtractor(spineIndex: spineItem.index, href: item.href)
+            extractor.picture = { savePicture($0, from: item.href) }
+            var result = extractor.extract(data)
+            guard result.blocks.contains(where: { $0.kind != .sceneBreak && $0.image == nil }) else {
+                let pictures = result.blocks.filter { $0.image != nil }
+                if drafts.isEmpty { loosePictures += pictures } else { drafts[drafts.count - 1].blocks += pictures }
+                continue
+            }
+            if !loosePictures.isEmpty { result.blocks = loosePictures + result.blocks; loosePictures = [] }
 
             let lowerHref = item.href.lowercased()
             let isFront = !spineItem.linear
@@ -222,9 +249,45 @@ public struct BookImporter {
             koreaderFilenameDigest: KOReaderDigest.filename(Self.deviceFileName(title: package.title, id: id)),
             accentColor: ImageTools.accentColor(from: rawCover, seed: id),
             coverFile: coverFile, createdAt: now, updatedAt: now, revision: 0,
-            voice: nil, chapters: chapters, files: [])
+            voice: nil, chapters: chapters, files: [], textVersion: BookManifest.currentTextVersion)
         do { try bundle.commit(manifest) }   // the manifest last: a half-imported book never appears
         catch { try? fm.removeItem(at: dest); throw error }
         return bundle
+    }
+
+    /// Brings a book built by an older Habla up to `currentTextVersion` (pictures in place) from
+    /// its original EPUB, keeping its audio, positions and marks: a chapter's text is replaced
+    /// only when its title and every sentence come out exactly the same. Returns true when the
+    /// book changed. Marked as done either way, so it's tried once.
+    @discardableResult
+    public func refreshText(_ bundle: BookBundle, epub: URL) throws -> Bool {
+        var m = try bundle.manifest()
+        guard (m.textVersion ?? 1) < BookManifest.currentTextVersion else { return false }
+        let fm = FileManager.default
+        let temp = fm.temporaryDirectory.appendingPathComponent("habla-refresh-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: temp) }
+        var importer = self; importer.keepOriginal = false
+        let fresh = try importer.importEPUB(at: epub, into: temp)
+        let new = try fresh.manifest()
+
+        var changed = false
+        if new.chapters.count == m.chapters.count {
+            for (old, now) in zip(m.chapters, new.chapters) {
+                guard let a = try? bundle.chapterText(old), let b = try? fresh.chapterText(now),
+                      a.title == b.title, a.blocks != b.blocks,
+                      a.sentences.map({ a.sentenceText($0.sentence.id) }) == b.sentences.map({ b.sentenceText($0.sentence.id) }),
+                      a.sentences.map(\.sentence.spoken) == b.sentences.map(\.sentence.spoken) else { continue }
+                for file in Set(b.blocks.compactMap(\.image)) where !fm.fileExists(atPath: bundle.fileURL(file).path) {
+                    try fm.createDirectory(at: bundle.fileURL(file).deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try fm.copyItem(at: fresh.fileURL(file), to: bundle.fileURL(file))
+                }
+                try bundle.write(b, to: old.textFile)
+                changed = true
+            }
+        }
+        m = try bundle.manifest()
+        m.textVersion = BookManifest.currentTextVersion
+        try bundle.commit(m)
+        return changed
     }
 }

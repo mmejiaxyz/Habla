@@ -13,6 +13,9 @@ struct ContentExtractor {
 
     let spineIndex: Int
     let href: String
+    /// Saves a picture the document shows (its `src`, as written) and returns its path in the
+    /// book's bundle; nil leaves it out (missing, unreadable, or a tiny decoration).
+    var picture: ((String) -> String?)? = nil
 
     static let blockTags: Set<String> = [
         "p", "div", "section", "article", "aside", "header", "footer", "main", "blockquote",
@@ -44,7 +47,7 @@ struct ContentExtractor {
             }
         }
 
-        var builder = Builder(spineIndex: spineIndex, href: href)
+        var builder = Builder(spineIndex: spineIndex, href: href, picture: picture)
         let bodyPath = "/body/DocFragment[\(spineIndex + 1)]/body"
         builder.walk(body, path: bodyPath, blockPath: bodyPath, context: .init())
         builder.flush()
@@ -63,6 +66,7 @@ struct ContentExtractor {
     struct Builder {
         let spineIndex: Int
         let href: String
+        let picture: ((String) -> String?)?
         var blocks: [TextBlock] = []
 
         // Current block being accumulated.
@@ -76,7 +80,9 @@ struct ContentExtractor {
         var path = ""
         var anchors: [TextAnchor] = []
 
-        init(spineIndex: Int, href: String) { self.spineIndex = spineIndex; self.href = href }
+        init(spineIndex: Int, href: String, picture: ((String) -> String?)? = nil) {
+            self.spineIndex = spineIndex; self.href = href; self.picture = picture
+        }
 
         /// `nodePath`: this element's own path; `blockPath`: the enclosing block's path.
         mutating func walk(_ node: XNode, path nodePath: String, blockPath: String, context: Context) {
@@ -100,6 +106,20 @@ struct ContentExtractor {
                 siblingCounts[name, default: 0] += 1
                 let seg = (siblingTotals[name] ?? 1) > 1 ? "\(name)[\(siblingCounts[name]!)]" : name
                 let childPath = "\(nodePath)/\(seg)"
+
+                // A picture (<img>, or <image> inside an <svg>): its own block, exactly here.
+                if name == "img" || name == "svg" {
+                    if let picture, child.attr("hidden") == nil,
+                       let src = name == "img" ? child.attr("src") : child.first("image").flatMap({ $0.attr("href") }),
+                       let file = picture(src) {
+                        flush()
+                        var block = TextBlock(kind: .paragraph, level: nil, text: "", styles: [], sentences: [],
+                                              source: SourceRef(spineIndex: spineIndex, href: href, xpointer: childPath))
+                        block.image = file
+                        blocks.append(block)
+                    }
+                    continue
+                }
 
                 if shouldSkip(child) { continue }
 

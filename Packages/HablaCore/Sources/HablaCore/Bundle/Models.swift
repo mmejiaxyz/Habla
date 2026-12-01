@@ -10,6 +10,9 @@ public struct BookManifest: Codable, Equatable, Sendable {
     /// audio was made with an older plan is re-narrated by the Mac; the sentence cache makes
     /// that cheap (only the title sentence is new). Bump when the plan changes shape.
     public static let currentPlanVersion = 1
+    /// Version of how chapter text is built from the EPUB. 2: pictures are kept in place.
+    /// Books built earlier get their pictures from the original EPUB once (BookImporter.refreshText).
+    public static let currentTextVersion = 2
 
     public var formatVersion: Int = BookManifest.currentFormatVersion
     public var id: String
@@ -34,6 +37,8 @@ public struct BookManifest: Codable, Equatable, Sendable {
     public var voice: VoiceInfo?
     public var chapters: [ChapterInfo]
     public var files: [FileEntry]
+    /// See `currentTextVersion` (nil: built before pictures were kept).
+    public var textVersion: Int? = nil
 
     public var totalDuration: TimeInterval {
         chapters.compactMap(\.duration).reduce(0, +)
@@ -163,6 +168,10 @@ public struct TextBlock: Codable, Equatable, Sendable {
     public var source: SourceRef
     /// Start of each original text node inside the block (for exact e-reader positions).
     public var anchors: [TextAnchor]? = nil
+    /// A picture, where the book puts it: its file in the bundle (e.g. "images/3fa2….png").
+    /// Picture blocks are empty paragraphs (no text, no sentences), so builds that predate
+    /// pictures read them as nothing instead of failing to open the chapter.
+    public var image: String? = nil
 
     public func substring(_ r: TextRange) -> String {
         let ns = text as NSString

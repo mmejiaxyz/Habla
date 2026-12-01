@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import SwiftUI
 import HablaCore
 
@@ -102,13 +103,25 @@ public final class ReaderModel: ObservableObject {
             return
         }
         let l = PageLayout(chapter: Typesetter.set(text, style: style, language: manifest.language,
-                                                       openingTitle: chapterInfo.flatMap { $0.isFrontMatter ? nil : ChapterNaming.title($0) }), pageSize: pageSize)
+                                                       openingTitle: chapterInfo.flatMap { $0.isFrontMatter ? nil : ChapterNaming.title($0) },
+                                                       picture: { [weak self] in self?.picture($0) }, pageSize: pageSize), pageSize: pageSize)
         loadError = nil
         layout = l
         var p = anchor.flatMap { l.page(forSentence: $0) } ?? min(page, l.pageCount - 1)
         if let a = anchor, a >= Int.max / 2 { p = l.pageCount - 1 }   // "last page" marker
         page = align(p)
         anchor = nil
+    }
+
+    /// The book's pictures, decoded once each.
+    private var pictures: [String: CGImage] = [:]
+    private func picture(_ file: String) -> CGImage? {
+        if let p = pictures[file] { return p }
+        guard BookBundle.isSafeRelativePath(file),
+              let src = CGImageSourceCreateWithURL(bundle.fileURL(file) as CFURL, nil),
+              let image = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return nil }
+        pictures[file] = image
+        return image
     }
 
     private func chapterText(_ index: Int) -> ChapterText? {

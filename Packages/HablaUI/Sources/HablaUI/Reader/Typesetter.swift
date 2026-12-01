@@ -68,8 +68,11 @@ public enum Typesetter {
     /// `language`: the book's language (ISO code) — hyphenation and line breaking follow it.
     /// `openingTitle`: the chapter's name, set as its opening heading when the text itself doesn't
     /// start with one (image headings, TOC-only titles), so every chapter says which one it is.
+    /// `picture`: loads a picture block's file from the book's bundle; `pageSize`: the page the
+    /// chapter is set for, so a picture is never wider or taller than it.
     public static func set(_ chapter: ChapterText, style: ReaderStyle, language: String = "en",
-                           openingTitle: String? = nil) -> TypesetChapter {
+                           openingTitle: String? = nil, picture: ((String) -> CGImage?)? = nil,
+                           pageSize: CGSize? = nil) -> TypesetChapter {
         let out = NSMutableAttributedString()
         var sentences: [(Int, NSRange)] = []
         let size = style.fontSize
@@ -99,6 +102,34 @@ public enum Typesetter {
             para.baseWritingDirection = Self.direction(of: block.text)   // Arabic, Hebrew… read right to left
             var attrs: [NSAttributedString.Key: Any] = [.foregroundColor: ink, .font: body,
                                                          Self.languageKey: language]
+
+            // A picture, where the book puts it: centred, at most the page's width and 80% of its
+            // height (a taller line would never fit on a page).
+            if let file = block.image {
+                guard let image = picture?(file) else { continue }
+                let page = pageSize ?? CGSize(width: 600, height: 900)
+                var w = CGFloat(image.width) * 0.75, h = CGFloat(image.height) * 0.75   // px → pt, like a browser at 1.33×
+                let scale = min(1, page.width / max(w, 1), page.height * 0.8 / max(h, 1))
+                w = (w * scale).rounded(.down); h = (h * scale).rounded(.down)
+                let attachment = NSTextAttachment()
+                #if canImport(UIKit)
+                attachment.image = UIImage(cgImage: image)
+                #else
+                attachment.image = NSImage(cgImage: image, size: CGSize(width: w, height: h))
+                #endif
+                attachment.bounds = CGRect(x: 0, y: 0, width: w, height: h)
+                para.alignment = .center
+                para.hyphenationFactor = 0
+                para.lineHeightMultiple = 1
+                para.paragraphSpacingBefore = size * 0.8
+                para.paragraphSpacing = size * 0.8
+                let piece = NSMutableAttributedString(attachment: attachment)
+                piece.append(NSAttributedString(string: "\n"))
+                piece.addAttributes([.paragraphStyle: para, Self.languageKey: language], range: NSRange(location: 0, length: piece.length))
+                out.append(piece)
+                indentNext = false
+                continue
+            }
 
             switch block.kind {
             case .sceneBreak:

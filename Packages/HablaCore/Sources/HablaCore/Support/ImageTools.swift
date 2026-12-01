@@ -23,6 +23,32 @@ public enum ImageTools {
         return CGImageDestinationFinalize(dest) ? out as Data : nil
     }
 
+    /// A picture from a book, ready for its bundle: kept as it is when it's already light, else
+    /// scaled to `maxPixels` on its long side (JPEG, or PNG when it has transparency).
+    /// Nil for what isn't a picture, and for tiny decorations (bullets, ornaments under 24 px).
+    public static func bookPicture(_ data: Data, maxPixels: Int = 1600, maxBytes: Int = 700_000) -> (data: Data, ext: String)? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(src) > 0,
+              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+              let w = props[kCGImagePropertyPixelWidth] as? Int, let h = props[kCGImagePropertyPixelHeight] as? Int,
+              max(w, h) >= 24 else { return nil }
+        let type = CGImageSourceGetType(src).map { $0 as String } ?? ""
+        let alpha = props[kCGImagePropertyHasAlpha] as? Bool ?? false
+        let ext: String? = type == UTType.jpeg.identifier ? "jpg" : type == UTType.png.identifier ? "png"
+            : type == UTType.gif.identifier ? "gif" : type == UTType.webP.identifier ? "webp" : nil
+        if let ext, data.count <= maxBytes, max(w, h) <= maxPixels { return (data, ext) }
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: min(maxPixels, max(w, h)),
+            kCGImageSourceCreateThumbnailWithTransform: true,
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
+        let out = NSMutableData()
+        let png = alpha
+        guard let dest = CGImageDestinationCreateWithData(out, (png ? UTType.png : UTType.jpeg).identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(dest, image, png ? nil : [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
+        return CGImageDestinationFinalize(dest) ? (out as Data, png ? "png" : "jpg") : nil
+    }
+
     /// Picks the cover's most prominent colour, softened to sit calmly on charcoal.
     public static func accentColor(from data: Data?, seed: String) -> String {
         guard let data, let src = CGImageSourceCreateWithData(data as CFData, nil),

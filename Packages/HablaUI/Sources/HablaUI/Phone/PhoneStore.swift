@@ -129,6 +129,23 @@ public final class PhoneStore: ObservableObject {
             progress.markPending(progress.changed(since: lastPush).map(\.bookID))
         }
         reloadLocal()
+        refreshPictures()
+    }
+
+    /// Books built before pictures were kept get them from their original EPUB, once, in the
+    /// background (audio and positions stay: see BookImporter.refreshText).
+    private func refreshPictures() {
+        let lib = library
+        let candidates = localManifests().filter { ($0.textVersion ?? 1) < BookManifest.currentTextVersion }.map(\.id)
+        guard !candidates.isEmpty else { return }
+        Task.detached(priority: .utility) { [weak self] in
+            for id in candidates {
+                let epub = BookImporter.originalURL(for: id, in: lib)
+                guard FileManager.default.fileExists(atPath: epub.path),
+                      (try? BookImporter().refreshText(BookBundle(url: BookBundle.url(for: id, in: lib)), epub: epub)) == true else { continue }
+                await MainActor.run { self?.reloadLocal() }
+            }
+        }
     }
 
     static func loadStyle() -> ReaderStyle {
