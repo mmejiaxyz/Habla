@@ -224,7 +224,7 @@ extension StudioWindowView {
             Button("Narrate") { store.narrate(m.id) }.disabled(store.voiceEngine != .ready)
         }
         if store.canRenarrate(m) {
-            Button("Re-narrate with Kokoro") { store.renarrate(m.id) }.disabled(store.voiceEngine != .ready)
+            Button(store.renarrateLabel(m)) { store.renarrate(m.id) }.disabled(!store.voiceReady(store.voice(for: m)))
         }
         Button("Show original in Finder") { NSWorkspace.shared.activateFileViewerSelecting([BookImporter.originalURL(for: m.id, in: store.library)]) }
         Divider()

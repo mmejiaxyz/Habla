@@ -1024,10 +1024,15 @@ public final class StudioStore: ObservableObject {
         didSet { UserDefaults.standard.set(Array(renarrating), forKey: "habla.renarrate") }
     }
 
-    /// Has chapters narrated by another model (Paradee): offer "Re-narrate with Kokoro".
+    /// Has chapters in its voice that another model made (Paradee): offer "Re-narrate with <voice>".
+    /// Not after a voice change: the new voice redoes those chapters by itself.
     public func canRenarrate(_ m: BookManifest) -> Bool {
-        m.canNarrate && !renarrating.contains(m.id) && m.narrated(byOtherThan: Self.model(forVoice: voice(for: m)))
+        let v = voice(for: m)
+        return m.canNarrate && !renarrating.contains(m.id) && m.needsRenarration(voiceID: v, model: Self.model(forVoice: v))
     }
+
+    /// "Re-narrate with Heart", "Re-narrate with Nina": the voice that will do it.
+    public func renarrateLabel(_ m: BookManifest) -> String { "Re-narrate with \(Imprint.voiceName(voice(for: m)))" }
 
     /// Narrates the book again with Kokoro. Its old audio keeps playing until each chapter is replaced.
     public func renarrate(_ id: String) {

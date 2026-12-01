@@ -400,7 +400,7 @@ public struct StudioWindowView: View {
             pill("Retry silent parts", filled: false) { store.retryGaps(m.id) }.disabled(store.voiceEngine != .ready)
                 .help("\(m.silentSentences) sentence\(m.silentSentences == 1 ? "" : "s") couldn't be voiced and \(m.silentSentences == 1 ? "is" : "are") a short silence. Try again.")
         } else if store.canRenarrate(m) {
-            pill("Re-narrate with Kokoro", filled: false) { store.renarrate(m.id) }.disabled(store.voiceEngine != .ready)
+            pill(store.renarrateLabel(m), filled: false) { store.renarrate(m.id) }.disabled(!store.voiceReady(store.voice(for: m)))
                 .help("This book was narrated with Paradee. Its audio keeps playing until each chapter is redone.")
         }
     }

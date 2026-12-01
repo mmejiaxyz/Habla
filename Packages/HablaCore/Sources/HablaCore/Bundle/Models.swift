@@ -66,6 +66,13 @@ public struct BookManifest: Codable, Equatable, Sendable {
     public func narrated(byOtherThan model: String) -> Bool {
         chapters.contains { $0.audioStatus == .ready && $0.madeBy(otherThan: model) }
     }
+
+    /// Chapters in this voice that another model made (e.g. Paradee's Heart, now that Kokoro has
+    /// Heart): only Re-narrate redoes them. Chapters in another voice are redone anyway, because
+    /// the voice changed.
+    public func needsRenarration(voiceID: String, model: String) -> Bool {
+        chapters.contains { $0.audioStatus == .ready && ($0.voiceID ?? voice?.voiceID) == voiceID && $0.madeBy(otherThan: model) }
+    }
 }
 
 public struct VoiceInfo: Codable, Equatable, Hashable, Sendable {
